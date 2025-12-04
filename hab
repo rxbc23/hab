@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nexus: Anime Hub</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Lucide Icons CDN -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        /* Custom scrollbar for dark mode */
+        body::-webkit-scrollbar { width: 8px; }
+        body::-webkit-scrollbar-track { background: #1f2937; } /* bg-gray-800 */
+        body::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 4px; } /* bg-gray-600 */
+        body { font-family: 'Inter', sans-serif; }
+    </style>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'nexus-primary': '#4f46e5', /* Indigo-600 */
+                        'nexus-secondary': '#1f2937', /* Gray-800 */
+                        'nexus-bg': '#0f172a', /* Slate-900 */
+                        'nexus-card': '#1e293b', /* Slate-800 */
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-nexus-bg text-gray-100 min-h-screen">
+    <div id="app-container" class="max-w-7xl mx-auto">
+        <!-- Header & Navigation -->
+        <header class="sticky top-0 z-50 bg-nexus-bg/95 backdrop-blur-sm shadow-lg shadow-black/20 p-4 md:p-6 flex justify-between items-center border-b border-nexus-card">
+            <h1 class="text-3xl font-extrabold text-nexus-primary flex items-center">
+                <i data-lucide="compass" class="w-8 h-8 mr-2"></i>
+                Nexus
+            </h1>
+            <nav class="hidden md:flex space-x-6 text-lg">
+                <a href="#home" onclick="navigateTo('home')" class="nav-link text-gray-300 hover:text-nexus-primary transition duration-200">Home</a>
+                <a href="#discover" onclick="navigateTo('discover')" class="nav-link text-gray-300 hover:text-nexus-primary transition duration-200">Discover</a>
+                <a href="#profile" onclick="navigateTo('profile')" class="nav-link text-gray-300 hover:text-nexus-primary transition duration-200">Profile</a>
+            </nav>
+            <div class="flex items-center space-x-4">
+                <input type="text" id="global-search" placeholder="Search anime, characters..." class="p-2 rounded-lg bg-nexus-card border border-gray-700 focus:ring-nexus-primary focus:border-nexus-primary w-40 sm:w-64 text-sm">
+                <button id="auth-button" class="px-4 py-2 bg-nexus-primary text-white font-semibold rounded-lg shadow-lg hover:bg-indigo-700 transition duration-200 text-sm flex items-center">
+                    <i data-lucide="log-in" class="w-4 h-4 mr-1"></i> Sign In
+                </button>
+            </div>
+        </header>
+
+        <!-- Main Content Area -->
+        <main id="content" class="p-4 md:p-8 pt-4">
+            <!-- Content will be rendered here by JavaScript -->
+            <div class="text-center py-20">
+                <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-nexus-primary mx-auto"></div>
+                <p class="mt-4 text-gray-400">Loading Nexus...</p>
+            </div>
+        </main>
+    </div>
+
+    <!-- Modal for Auth/Message Box -->
+    <div id="modal-container" class="hidden fixed inset-0 bg-black bg-opacity-75 z-[100] flex items-center justify-center p-4">
+        <div id="modal-content" class="bg-nexus-card p-6 rounded-xl shadow-2xl w-full max-w-sm">
+            <!-- Modal content will be dynamically generated -->
+        </div>
+    </div>
+
+
+    <!-- Firebase & App Logic -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, getDocs, serverTimestamp, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // --- GLOBAL VARIABLES & INITIAL SETUP ---
+        // Provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'nexus-anime-hub-default';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        let app, db, auth;
+        
+        const appState = {
+            isAuthReady: false,
+            userId: null,
+            displayName: 'AnonymousFan', 
+            currentPage: 'home',
+            watchlist: {}, // { seriesId: { title, progress, totalEpisodes } }
+            favorites: {}, // { seriesId: { title, addedAt } } <-- NEW
+            communityPosts: [], // [{ userId, displayName, content, timestamp }]
+            seriesDetail: null,
+        };
+
+        // Simulated Dummy Data (Matching the Design Brief)
+        const dummyAnime = [
+            { id: 'attack-on-titan', title: 'Attack on Titan', episodes: 28, synopsis: 'After humanity is driven to the brink of extinction by giant humanoid creatures called Titans, a young man dedicates his life to eliminating them. A blend of action, mystery, and dark fantasy.', genre: 'Action, Dark Fantasy', img: 'https://placehold.co/400x600/1e293b/FFFFFF?text=Attack+on+Titan', trending: true },
+            { id: 'demon-slayer', title: 'Demon Slayer: Kimetsu no Yaiba', episodes: 55, synopsis: 'A boy sets out to become a demon slayer after his family is slaughtered and his sister is turned into a demon. Known for its breathtaking animation and compelling characters.', genre: 'Action, Adventure', img: 'https://placehold.co/400x600/1e293b/FFFFFF?text=Demon+Slayer', trending: true },
+            { id: 'spy-x-family', title: 'Spy x Family', episodes: 25, synopsis: 'A spy, an assassin, and a telepathic girl are forced to act as a family to preserve world peace, each unaware of the others true identity.', genre: 'Comedy, Spy Fiction', img: 'https://placehold.co/400x600/1e293b/FFFFFF?text=Spy+x+Family', trending: false },
+            { id: 'chainsaw-man', title: 'Chainsaw Man', episodes: 12, synopsis: 'A young man who merges with a Chainsaw Devil to save his life must now work for the government\'s Public Safety Devil Hunters.', genre: 'Dark Fantasy, Horror', img: 'https://placehold.co/400x600/1e293b/FFFFFF?text=Chainsaw+Man', trending: false },
+        ];
+        
+        /**
+         * Defines the Firestore collection paths based on the app state.
+         * @returns {object} Firestore references.
+         */
+        const getFirestoreRefs = () => {
+            if (!appState.userId) return null;
+
+            const basePrivatePath = `/artifacts/${appId}/users/${appState.userId}`;
+            const basePublicPath = `/artifacts/${appId}/public/data`;
+            
+            return {
+                // Private User Collections
+                watchlistCol: collection(db, `${basePrivatePath}/watchlist`),
+                favoritesCol: collection(db, `${basePrivatePath}/favorites`), // <-- NEW FAVORITES COLLECTION
+                userProfileDoc: doc(db, `${basePrivatePath}/profiles/user_profile`),
+                
+                // Public Community Posts
+                communityCol: collection(db, `${basePublicPath}/community`),
+            };
+        };
+
+        /**
+         * Fetches or creates the user's profile document to load the display name.
+         * @param {string} userId The current user's ID.
+         */
+        const fetchUserProfile = async (userId) => {
+            const refs = getFirestoreRefs();
+            if (!refs) return;
+
+            try {
+                const docSnap = await getDoc(refs.userProfileDoc);
+                if (docSnap.exists()) {
+                    const profile = docSnap.data();
+                    appState.displayName = profile.displayName || `User-${userId.substring(0, 5)}`;
+                    console.log("Profile loaded:", appState.displayName);
+                } else {
+                    // Create default profile if none exists
+                    const defaultName = `User-${userId.substring(0, 5)}`;
+                    await setDoc(refs.userProfileDoc, { 
+                        displayName: defaultName, 
+                        userId: userId,
+                        createdAt: serverTimestamp() 
+                    });
+                    appState.displayName = defaultName;
+                    console.log("Default profile created:", defaultName);
+                }
+            } catch (error) {
+                console.error("Error fetching/creating profile:", error);
+                // Fallback to default name
+                appState.displayName = `User-${userId.substring(0, 5)}`;
+            }
+        };
+
+        /**
+         * Initializes Firebase and handles authentication (Custom Token or Anonymous).
+         */
+        const initializeAndAuthenticate = async () => {
+            if (Object.keys(firebaseConfig).length === 0) {
+                console.error("Firebase config not available. Running in local simulation mode.");
+                appState.isAuthReady = true;
+                appState.userId = 'local-user';
+                appState.displayName = 'LocalFan';
+                updateUI();
+                return;
+            }
+
+            try {
+                // Set Firestore log level for debugging
+                setLogLevel('Debug');
+                
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // Set up the Authentication State Listener
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        appState.userId = user.uid;
+                        await fetchUserProfile(user.uid); // Fetch display name after getting UID
+                        console.log("Authenticated User ID:", user.uid);
+                    } else {
+                        appState.userId = null;
+                        appState.displayName = 'AnonymousFan';
+                        console.log("No user signed in.");
+                    }
+                    appState.isAuthReady = true;
+                    updateUI(); // Re-render UI after auth state is known
+                    setupFirestoreListeners(); // Set up data listeners after auth
+                });
+
+                // Attempt sign-in using the custom token or anonymously
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                    console.log("Signed in with custom token.");
+                } else {
+                    await signInAnonymously(auth);
+                    console.log("Signed in anonymously.");
+                }
+
+            } catch (error) {
+                console.error("Firebase initialization or sign-in failed:", error);
+                appState.isAuthReady = true;
+                updateUI();
+            }
+        };
+
+        /**
+         * Sets up real-time listeners for the Watchlist (Private), Favorites (Private), and Community Posts (Public).
+         */
+        const setupFirestoreListeners = () => {
+            if (!appState.isAuthReady || !appState.userId) return;
+
+            const refs = getFirestoreRefs();
+            if (!refs) return;
+
+            // 1. Watchlist Listener (Private Data)
+            onSnapshot(refs.watchlistCol, (snapshot) => {
+                const newWatchlist = {};
+                snapshot.forEach(doc => {
+                    newWatchlist[doc.id] = doc.data();
+                });
+                appState.watchlist = newWatchlist;
+                console.log("Watchlist updated:", Object.keys(newWatchlist).length, "items");
+                updateUI(); // Re-render to show watchlist progress
+            }, (error) => {
+                console.error("Error listening to watchlist:", error);
+            });
+            
+            // 2. Favorites Listener (Private Data) <-- NEW LISTENER
+            onSnapshot(refs.favoritesCol, (snapshot) => {
+                const newFavorites = {};
+                snapshot.forEach(doc => {
+                    newFavorites[doc.id] = doc.data();
+                });
+                appState.favorites = newFavorites;
+                console.log("Favorites updated:", Object.keys(newFavorites).length, "items");
+                updateUI(); // Re-render to show favorite status
+            }, (error) => {
+                console.error("Error listening to favorites:", error);
+            });
+
+            // 3. Community Posts Listener (Public Data)
+            onSnapshot(refs.communityCol, (snapshot) => {
+                appState.communityPosts = snapshot.docs.map(doc => ({
+                    id: doc.id,
+                    ...doc.data()
+                })).sort((a, b) => (b.timestamp?.toDate() || 0) - (a.timestamp?.toDate() || 0)); // Sort newest first
+                console.log("Community posts updated:", appState.communityPosts.length, "posts");
+                updateUI(); // Re-render to show new posts
+            }, (error) => {
+                console.error("Error listening to community posts:", error);
+            });
+        };
+
+        // --- AUTH LOGIC ---
+
+        const handleAuthAction = async () => {
+            if (auth.currentUser && !auth.currentUser.isAnonymous) {
+                try {
+                    await signOut(auth);
+                    showModal('Signed Out', 'You have been successfully signed out. You are now browsing anonymously.');
+                    navigateTo('home');
+                } catch (error) {
+                    showModal('Error', `Sign out failed: ${error.message}`);
+                }
+            } else {
+                showModal('Welcome to Nexus', `You are currently signed in as **${appState.displayName}**. You can start adding series to your watchlist immediately! If this were a full application, you could sign up or log in here to save your data permanently.`);
+            }
+        };
+
+        // --- UI RENDERING & ROUTING ---
+
+        window.navigateTo = (page, seriesId = null) => {
+            const contentDiv = document.getElementById('content');
+            contentDiv.innerHTML = `<div class="text-center py-20"><div class="animate-spin rounded-full h-12 w-12 border-b-2 border-nexus-primary mx-auto"></div><p class="mt-4 text-gray-400">Loading ${page}...</p></div>`;
+            
+            appState.currentPage = page;
+            appState.seriesDetail = seriesId ? dummyAnime.find(a => a.id === seriesId) : null;
+            
+            window.location.hash = seriesId ? `${page}/${seriesId}` : page;
+            updateUI();
+        };
+
+        const updateUI = () => {
+            const contentDiv = document.getElementById('content');
+            const authButton = document.getElementById('auth-button');
+
+            // Update Auth Button
+            if (appState.userId) {
+                const userDisplayName = auth.currentUser && !auth.currentUser.isAnonymous ? 'Sign Out' : `Anonymous (${appState.displayName})`;
+                authButton.innerHTML = `<i data-lucide="${auth.currentUser && !auth.currentUser.isAnonymous ? 'log-out' : 'user'}" class="w-4 h-4 mr-1"></i> ${userDisplayName}`;
+            } else {
+                authButton.innerHTML = `<i data-lucide="log-in" class="w-4 h-4 mr-1"></i> Sign In`;
+            }
+            authButton.onclick = handleAuthAction;
+            
+            // Re-render based on current page
+            switch (appState.currentPage) {
+                case 'home':
+                    contentDiv.innerHTML = renderHomePage();
+                    break;
+                case 'discover':
+                    contentDiv.innerHTML = renderDiscoverPage();
+                    break;
+                case 'profile':
+                    contentDiv.innerHTML = renderProfilePage();
+                    break;
+                case 'series':
+                    contentDiv.innerHTML = renderSeriesDetail(appState.seriesDetail);
+                    break;
+                default:
+                    contentDiv.innerHTML = renderHomePage();
+            }
+
+            // Replace all lucide icons with SVGs
+            lucide.createIcons();
+        };
+
+        // --- MODAL / MESSAGE BOX ---
+
+        const showModal = (title, message, isError = false) => {
+            const modalContainer = document.getElementById('modal-container');
+            const modalContent = document.getElementById('modal-content');
+
+            const titleColor = isError ? 'text-red-400' : 'text-nexus-primary';
+            const iconName = isError ? 'alert-triangle' : 'check-circle';
+            
+            modalContent.innerHTML = `
+                <div class="text-center">
+                    <i data-lucide="${iconName}" class="w-8 h-8 mx-auto mb-3 ${titleColor}"></i>
+                    <h3 class="text-xl font-bold ${titleColor} mb-2">${title}</h3>
+                    <p class="text-gray-300 text-sm mb-4">${message}</p>
+                    <button onclick="closeModal()" class="w-full py-2 bg-nexus-primary rounded-lg font-semibold hover:bg-indigo-700 transition">Close</button>
+                </div>
+            `;
+            modalContainer.classList.remove('hidden');
+            lucide.createIcons();
+        };
+
+        window.closeModal = () => {
+            document.getElementById('modal-container').classList.add('hidden');
+        };
+
+        // --- DATA MANIPULATION (FIRESTORE) ---
+
+        /**
+         * Updates the user's display name in Firestore and local state.
+         */
+        window.updateDisplayName = async () => {
+            const newNameInput = document.getElementById('new-display-name');
+            const newName = newNameInput.value.trim();
+            
+            if (newName.length < 3 || newName.length > 20) {
+                showModal('Invalid Name', 'Display name must be between 3 and 20 characters.', true);
+                return;
+            }
+
+            if (!appState.userId) return;
+            const refs = getFirestoreRefs();
+
+            try {
+                // Update the profile document
+                await updateDoc(refs.userProfileDoc, { displayName: newName });
+                appState.displayName = newName; // Update local state
+                updateUI(); // Re-render the profile page
+                showModal('Success', `Your display name has been successfully updated to **${newName}**.`);
+            } catch (error) {
+                console.error("Error updating display name:", error);
+                showModal('Error', `Failed to update name: ${error.message}`, true);
+            }
+        };
+        
+        /**
+         * Toggles a series as a favorite for the current user.
+         */
+        window.toggleFavorite = async (seriesId, title) => {
+            if (!appState.isAuthReady || !appState.userId) {
+                showModal('Authentication Required', 'Please sign in to save favorites.', true);
+                return;
+            }
+            
+            const refs = getFirestoreRefs();
+            if (!refs) return;
+            
+            const isFavorite = !!appState.favorites[seriesId];
+            const favoriteDocRef = doc(refs.favoritesCol, seriesId);
+
+            try {
+                if (isFavorite) {
+                    await deleteDoc(favoriteDocRef);
+                    showModal('Favorites Updated', `'${title}' has been removed from your favorites.`, false);
+                } else {
+                    await setDoc(favoriteDocRef, {
+                        title: title,
+                        seriesId: seriesId,
+                        addedAt: serverTimestamp(),
+                        userId: appState.userId
+                    });
+                    showModal('Favorites Updated', `'${title}' has been added to your favorites!`, false);
+                }
+            } catch (error) {
+                console.error("Error toggling favorite:", error);
+                showModal('Error', `Failed to update favorites: ${error.message}`, true);
+            }
+        };
+
+        window.addToWatchlist = async (seriesId, title, totalEpisodes) => {
+            if (!appState.isAuthReady) {
+                showModal('Please Wait', 'Authentication is still loading. Try again in a moment.', true);
+                return;
+            }
+            
+            if (!appState.userId) {
+                showModal('Authentication Required', 'Please ensure you are signed in (even anonymously) to use the Watchlist feature.', true);
+                return;
+            }
+
+            const refs = getFirestoreRefs();
+            if (!refs) return;
+
+            const isInWatchlist = appState.watchlist[seriesId];
+
+            if (isInWatchlist) {
+                try {
+                    await deleteDoc(doc(refs.watchlistCol, seriesId));
+                    showModal('Watchlist Updated', `'${title}' has been removed from your watchlist.`);
+                } catch (error) {
+                    console.error("Error removing from watchlist:", error);
+                    showModal('Error', `Failed to remove series: ${error.message}`, true);
+                }
+            } else {
+                try {
+                    // Add to Watchlist (using setDoc for specific ID)
+                    await setDoc(doc(refs.watchlistCol, seriesId), {
+                        title: title,
+                        seriesId: seriesId,
+                        episodesWatched: 0,
+                        totalEpisodes: totalEpisodes,
+                        progress: 0,
+                        addedAt: serverTimestamp(),
+                        userId: appState.userId
+                    });
+                    // Design Brief Requirement: Notification simulation
+                    showModal('Watchlist Updated', `**Success!** '${title}' has been added to your watchlist. You will now receive a simulated notification when new episodes air!`);
+                } catch (error) {
+                    console.error("Error adding to watchlist:", error);
+                    showModal('Error', `Failed to add series: ${error.message}`, true);
+                }
+            }
+        };
+
+        window.updateWatchProgress = async (seriesId, title, increment) => {
+            if (!appState.userId) return;
+
+            const refs = getFirestoreRefs();
+            const currentItem = appState.watchlist[seriesId];
+
+            if (!currentItem) return;
+
+            let newWatched = currentItem.episodesWatched + increment;
+            
+            // Boundary checks
+            newWatched = Math.max(0, newWatched);
+            newWatched = Math.min(currentItem.totalEpisodes, newWatched);
+
+            const newProgress = Math.round((newWatched / currentItem.totalEpisodes) * 100);
+
+            try {
+                await updateDoc(doc(refs.watchlistCol, seriesId), {
+                    episodesWatched: newWatched,
+                    progress: newProgress,
+                });
+                if (newWatched === currentItem.totalEpisodes) {
+                     showModal('Completion Alert!', `You finished **${title}**! Don't forget to rate it on your Profile.`, false);
+                }
+            } catch (error) {
+                console.error("Error updating progress:", error);
+                showModal('Error', `Failed to update progress: ${error.message}`, true);
+            }
+        };
+
+        window.postComment = async (seriesId) => {
+            if (!appState.userId) return showModal('Access Denied', 'Please sign in to post comments.', true);
+            
+            const commentInput = document.getElementById('comment-input');
+            const isSpoiler = document.getElementById('spoiler-checkbox').checked;
+            const content = commentInput.value.trim();
+
+            if (content.length < 5) return showModal('Error', 'Comment must be at least 5 characters long.', true);
+            
+            const refs = getFirestoreRefs();
+
+            try {
+                await addDoc(refs.communityCol, {
+                    userId: appState.userId,
+                    username: appState.displayName, // Use display name here
+                    seriesId: seriesId, // Tag the comment to the current series
+                    content: content,
+                    isSpoiler: isSpoiler,
+                    timestamp: serverTimestamp(),
+                });
+                commentInput.value = ''; // Clear input
+                document.getElementById('spoiler-checkbox').checked = false;
+                // No modal needed, the onSnapshot listener will update the UI
+            } catch (error) {
+                console.error("Error posting comment:", error);
+                showModal('Error', `Failed to post comment: ${error.message}`, true);
+            }
+        };
+
+        // --- RENDER FUNCTIONS (HTML TEMPLATES) ---
+
+        const renderAnimeCard = (anime) => {
+            const progress = appState.watchlist[anime.id] ? appState.watchlist[anime.id].progress : 0;
+            const isInWatchlist = !!appState.watchlist[anime.id];
+            const isFavorite = !!appState.favorites[anime.id]; // <-- NEW FAVORITES CHECK
+            
+            return `
+                <div class="bg-nexus-card p-4 rounded-xl shadow-lg hover:shadow-2xl transition duration-300">
+                    <div class="relative">
+                        <img src="${anime.img}" alt="${anime.title}" onerror="this.onerror=null; this.src='https://placehold.co/400x600/1e293b/FFFFFF?text=${anime.title.replace(/\s/g, '+')}'" 
+                             class="w-full h-64 object-cover rounded-lg mb-4 shadow-md cursor-pointer" onclick="navigateTo('series', '${anime.id}')">
+                        
+                        <!-- Favorite Button Overlay -->
+                        <button onclick="event.stopPropagation(); toggleFavorite('${anime.id}', '${anime.title}')" 
+                                class="absolute top-2 right-2 p-2 rounded-full bg-black/50 backdrop-blur-sm transition hover:scale-110 ${isFavorite ? 'text-red-500' : 'text-gray-400 hover:text-red-500'}">
+                            <i data-lucide="heart" class="w-5 h-5 ${isFavorite ? 'fill-red-500' : ''}"></i>
+                        </button>
+                    </div>
+
+                    <h3 class="text-xl font-bold text-gray-100 truncate cursor-pointer" onclick="navigateTo('series', '${anime.id}')">${anime.title}</h3>
+                    <p class="text-nexus-primary text-sm mb-3">${anime.genre}</p>
+                    <div class="flex items-center space-x-2 text-sm text-gray-400">
+                        <i data-lucide="tv-2" class="w-4 h-4"></i>
+                        <span>${anime.episodes} Episodes</span>
+                    </div>
+                    ${isInWatchlist ? `
+                        <div class="mt-3">
+                            <p class="text-xs text-green-400 mb-1">Watchlist Progress</p>
+                            <div class="w-full bg-gray-700 rounded-full h-2.5">
+                                <div class="bg-nexus-primary h-2.5 rounded-full" style="width: ${progress}%;"></div>
+                            </div>
+                            <p class="text-right text-xs mt-1 text-gray-400">${progress}%</p>
+                        </div>
+                    ` : `<button onclick="addToWatchlist('${anime.id}', '${anime.title}', ${anime.episodes})" class="w-full mt-3 py-2 bg-gray-700/50 text-gray-300 text-sm rounded-lg hover:bg-gray-700 transition flex items-center justify-center">
+                            <i data-lucide="plus-circle" class="w-4 h-4 mr-1"></i> Add to Watchlist
+                        </button>`}
+                </div>
+            `;
+        };
+
+        const renderHomePage = () => {
+            const trendingAnime = dummyAnime.filter(a => a.trending);
+            const personalizedRecs = dummyAnime.filter(a => !a.trending); // Simple simulation
+
+            return `
+                <section class="mb-10 p-6 bg-nexus-card rounded-xl shadow-xl border border-gray-700">
+                    <h2 class="text-3xl font-bold text-gray-50">Welcome Back, <span class="text-nexus-primary">${appState.displayName}!</span></h2>
+                    <p class="text-gray-400 mt-2">Discover hidden gems and catch up on your latest watches.</p>
+                </section>
+
+                <!-- Trending Now -->
+                <section class="mb-10">
+                    <h2 class="text-2xl font-semibold mb-4 text-gray-200 flex items-center">
+                        <i data-lucide="trending-up" class="w-6 h-6 mr-2 text-red-500"></i> Trending Now
+                    </h2>
+                    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-6">
+                        ${trendingAnime.map(renderAnimeCard).join('')}
+                    </div>
+                </section>
+
+                <!-- Personalized Recommendations -->
+                <section>
+                    <h2 class="text-2xl font-semibold mb-4 text-gray-200 flex items-center">
+                        <i data-lucide="lightbulb" class="w-6 h-6 mr-2 text-yellow-500"></i> Recommendations for You
+                    </h2>
+                    <p class="text-gray-400 mb-6">Based on your simulated viewing history (e.g., watching 'Attack on Titan').</p>
+                    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-6">
+                        ${personalizedRecs.map(renderAnimeCard).join('')}
+                    </div>
+                </section>
+            `;
+        };
+
+        const renderProfilePage = () => {
+            const watchlists = Object.values(appState.watchlist);
+            const completedCount = watchlists.filter(item => item.progress === 100).length;
+            const watchingCount = watchlists.filter(item => item.progress > 0 && item.progress < 100).length;
+            const planToWatchCount = watchlists.filter(item => item.progress === 0).length;
+            const favoriteCount = Object.keys(appState.favorites).length; // <-- NEW STAT
+
+            return `
+                <div class="max-w-4xl mx-auto">
+                    <!-- Profile Header -->
+                    <div class="bg-nexus-card p-6 rounded-xl shadow-xl text-center border border-gray-700 mb-8">
+                        <div class="w-24 h-24 mx-auto rounded-full bg-nexus-primary/50 flex items-center justify-center text-4xl font-bold mb-3 border-4 border-nexus-primary">
+                            ${appState.displayName[0]}
+                        </div>
+                        <h2 class="text-3xl font-bold text-gray-50">${appState.displayName}</h2>
+                        <p class="text-sm text-gray-400 mt-1">Status: ${auth.currentUser && !auth.currentUser.isAnonymous ? 'Authenticated User' : 'Anonymous Session'}</p>
+                        <p class="text-xs text-gray-500 mt-1">User ID: ${appState.userId}</p>
+
+                        <!-- Name Change Option (New Feature) -->
+                        <div class="mt-6 pt-4 border-t border-gray-700 text-left">
+                            <h4 class="text-xl font-semibold mb-3">Change Display Name</h4>
+                            <div class="flex flex-col sm:flex-row gap-3">
+                                <input type="text" id="new-display-name" placeholder="Enter new display name (3-20 chars)" value="${appState.displayName}" 
+                                       class="flex-grow p-2 rounded-lg bg-gray-800 border border-gray-700 focus:ring-nexus-primary focus:border-nexus-primary text-gray-100 placeholder-gray-500">
+                                <button onclick="updateDisplayName()" class="px-4 py-2 bg-green-600 text-white font-semibold rounded-lg shadow-lg hover:bg-green-700 transition">
+                                    <i data-lucide="save" class="w-4 h-4 inline-block mr-1"></i> Save Name
+                                </button>
+                            </div>
+                            <p class="text-xs text-gray-500 mt-2">Your name is saved per-user and will be visible on community posts.</p>
+                        </div>
+                    </div>
+
+                    <!-- Watch Stats -->
+                    <div class="grid grid-cols-4 gap-4 mb-8">
+                        <div class="bg-nexus-card p-4 rounded-xl text-center shadow-lg border-t-4 border-green-500">
+                            <p class="text-3xl font-extrabold text-green-400">${completedCount}</p>
+                            <p class="text-sm text-gray-300 mt-1">Completed</p>
+                        </div>
+                        <div class="bg-nexus-card p-4 rounded-xl text-center shadow-lg border-t-4 border-yellow-500">
+                            <p class="text-3xl font-extrabold text-yellow-400">${watchingCount}</p>
+                            <p class="text-sm text-gray-300 mt-1">Watching</p>
+                        </div>
+                        <div class="bg-nexus-card p-4 rounded-xl text-center shadow-lg border-t-4 border-indigo-500">
+                            <p class="text-3xl font-extrabold text-nexus-primary">${planToWatchCount}</p>
+                            <p class="text-sm text-gray-300 mt-1">Plan to Watch</p>
+                        </div>
+                         <!-- Favorites Stat (New) -->
+                        <div class="bg-nexus-card p-4 rounded-xl text-center shadow-lg border-t-4 border-red-500">
+                            <p class="text-3xl font-extrabold text-red-400">${favoriteCount}</p>
+                            <p class="text-sm text-gray-300 mt-1">Favorites</p>
+                        </div>
+                    </div>
+
+                    <!-- Watchlist Table -->
+                    <h3 class="text-2xl font-semibold mb-4 text-gray-200 flex items-center">
+                        <i data-lucide="list-checks" class="w-6 h-6 mr-2 text-nexus-primary"></i> My Watchlist (${watchlists.length})
+                    </h3>
+                    <div class="bg-nexus-card rounded-xl shadow-xl overflow-hidden border border-gray-700">
+                        ${watchlists.length > 0 ? `
+                            <ul class="divide-y divide-gray-700">
+                                ${watchlists.map(item => `
+                                    <li class="p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center hover:bg-slate-700 transition">
+                                        <div class="flex-grow mb-2 sm:mb-0 cursor-pointer" onclick="navigateTo('series', '${item.seriesId}')">
+                                            <p class="text-lg font-semibold text-gray-50 hover:text-nexus-primary">${item.title}</p>
+                                            <p class="text-xs text-gray-400">Eps: ${item.episodesWatched}/${item.totalEpisodes}</p>
+                                        </div>
+                                        <div class="flex items-center space-x-3 w-full sm:w-auto">
+                                            <div class="w-32 bg-gray-700 rounded-full h-2.5">
+                                                <div class="bg-green-500 h-2.5 rounded-full" style="width: ${item.progress}%;"></div>
+                                            </div>
+                                            <span class="text-sm font-medium text-green-400 w-8 text-right">${item.progress}%</span>
+                                            <button onclick="updateWatchProgress('${item.seriesId}', '${item.title}', 1)" title="Mark as Watched" class="text-green-400 hover:text-green-300">
+                                                <i data-lucide="plus-circle" class="w-5 h-5"></i>
+                                            </button>
+                                            <button onclick="updateWatchProgress('${item.seriesId}', '${item.title}', -1)" title="Mark as Unwatched" class="text-red-400 hover:text-red-300">
+                                                <i data-lucide="minus-circle" class="w-5 h-5"></i>
+                                            </button>
+                                            <button onclick="addToWatchlist('${item.seriesId}', '${item.title}', ${item.totalEpisodes})" title="Remove" class="text-gray-400 hover:text-red-500">
+                                                <i data-lucide="x" class="w-5 h-5"></i>
+                                            </button>
+                                        </div>
+                                    </li>
+                                `).join('')}
+                            </ul>
+                        ` : `
+                            <p class="p-6 text-center text-gray-400">Your watchlist is empty. Find some anime on the Home page!</p>
+                        `}
+                    </div>
+                </div>
+            `;
+        };
+        
+        const renderSeriesDetail = (anime) => {
+            if (!anime) return `<div class="text-center py-10 text-red-400">Anime not found.</div>`;
+
+            const watchlistData = appState.watchlist[anime.id];
+            const isInWatchlist = !!watchlistData;
+            const progress = watchlistData ? watchlistData.progress : 0;
+            const episodesWatched = watchlistData ? watchlistData.episodesWatched : 0;
+            const buttonText = isInWatchlist ? 'Remove from Watchlist' : 'Add to Watchlist';
+            const buttonColor = isInWatchlist ? 'bg-red-600 hover:bg-red-700' : 'bg-nexus-primary hover:bg-indigo-700';
+            
+            const isFavorite = !!appState.favorites[anime.id]; // <-- NEW FAVORITES CHECK
+            const favoriteButtonClass = isFavorite ? 'text-red-500 bg-red-900/50' : 'text-gray-400 bg-gray-700/50 hover:text-red-500 hover:bg-gray-700';
+            const favoriteIconFill = isFavorite ? 'fill-red-500' : '';
+
+            const seriesPosts = appState.communityPosts.filter(p => p.seriesId === anime.id);
+
+            return `
+                <div class="max-w-5xl mx-auto">
+                    <!-- Title and Actions Header -->
+                    <div class="bg-nexus-card p-6 rounded-xl shadow-xl border border-gray-700 mb-8 flex flex-col md:flex-row items-start md:items-center">
+                        <img src="${anime.img}" alt="${anime.title}" onerror="this.onerror=null; this.src='https://placehold.co/150x225/1e293b/FFFFFF?text=${anime.title.replace(/\s/g, '+')}'" 
+                             class="w-32 h-auto object-cover rounded-lg shadow-lg mb-4 md:mb-0 md:mr-6 flex-shrink-0">
+                        
+                        <div class="flex-grow">
+                            <h2 class="text-4xl font-extrabold text-gray-50">${anime.title}</h2>
+                            <p class="text-nexus-primary text-lg mt-1">${anime.genre} | ${anime.episodes} Episodes</p>
+                            <p class="text-gray-300 mt-3">${anime.synopsis}</p>
+                            
+                            <!-- Action Row (New: Added Favorite Button) -->
+                            <div class="mt-4 flex space-x-4">
+                                <button onclick="toggleFavorite('${anime.id}', '${anime.title}')" 
+                                        title="${isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}"
+                                        class="p-3 rounded-full font-semibold transition duration-200 ${favoriteButtonClass}">
+                                    <i data-lucide="heart" class="w-6 h-6 ${favoriteIconFill}"></i>
+                                </button>
+                                
+                                <button onclick="addToWatchlist('${anime.id}', '${anime.title}', ${anime.episodes})" 
+                                        class="flex-grow px-6 py-3 font-semibold rounded-lg shadow-lg transition duration-200 text-white ${buttonColor} flex items-center justify-center">
+                                    <i data-lucide="${isInWatchlist ? 'check' : 'plus'}" class="w-5 h-5 mr-2"></i> ${buttonText}
+                                </button>
+                            </div>
+                        </div>
+                        
+                        <div class="mt-4 md:mt-0 md:ml-6 flex-shrink-0 w-full md:w-auto">
+                            ${isInWatchlist ? `
+                                <div class="p-3 bg-gray-700 rounded-lg text-center">
+                                    <p class="text-sm text-gray-300">Tracking Progress:</p>
+                                    <p class="text-xl font-bold text-green-400">${episodesWatched} / ${anime.episodes} Watched</p>
+                                    <div class="w-full bg-gray-600 rounded-full h-2 mt-2">
+                                        <div class="bg-green-500 h-2 rounded-full" style="width: ${progress}%;"></div>
+                                    </div>
+                                    <button onclick="updateWatchProgress('${anime.id}', '${anime.title}', 1)" class="mt-3 text-sm text-nexus-primary hover:underline">Mark Next Episode</button>
+                                </div>
+                            ` : ''}
+                        </div>
+                    </div>
+
+                    <!-- Community Discussion Section -->
+                    <section>
+                        <h3 class="text-3xl font-bold mb-6 text-gray-200 flex items-center border-b border-gray-700 pb-2">
+                            <i data-lucide="message-square" class="w-7 h-7 mr-3 text-yellow-500"></i> Community Discussion
+                        </h3>
+
+                        <!-- Post New Comment -->
+                        <div class="bg-nexus-card p-4 rounded-xl shadow-inner mb-6">
+                            <h4 class="text-xl font-semibold mb-3 text-gray-50">Post Your Thoughts</h4>
+                            <textarea id="comment-input" rows="3" placeholder="${appState.userId ? 'Join the discussion...' : 'Sign in to post comments.'}" 
+                                class="w-full p-3 rounded-lg bg-gray-800 border border-gray-700 focus:ring-nexus-primary focus:border-nexus-primary text-gray-100 placeholder-gray-500" ${!appState.userId ? 'disabled' : ''}></textarea>
+                            <div class="flex justify-between items-center mt-3">
+                                <label class="flex items-center text-gray-400">
+                                    <input type="checkbox" id="spoiler-checkbox" class="h-4 w-4 text-red-600 rounded border-gray-600 bg-gray-700 focus:ring-red-500 mr-2" ${!appState.userId ? 'disabled' : ''}>
+                                    Contains Spoilers
+                                </label>
+                                <button onclick="postComment('${anime.id}')" ${!appState.userId ? 'disabled' : ''}
+                                    class="px-4 py-2 bg-green-600 text-white font-semibold rounded-lg shadow-lg hover:bg-green-700 transition duration-200 disabled:bg-gray-700 disabled:text-gray-400">
+                                    <i data-lucide="send" class="w-4 h-4 inline-block mr-1"></i> Post Comment
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Comment List -->
+                        <div class="space-y-4">
+                            ${seriesPosts.length > 0 ? seriesPosts.map(post => `
+                                <div class="bg-nexus-card p-4 rounded-xl shadow-md border-l-4 ${post.isSpoiler ? 'border-red-600' : 'border-gray-600'}">
+                                    <div class="flex items-center justify-between mb-2">
+                                        <div class="font-bold text-nexus-primary">${post.username} <span class="text-sm text-gray-400 ml-2">(${post.userId.substring(0, 5)})</span></div>
+                                        <div class="text-xs text-gray-500">
+                                            ${post.timestamp ? new Date(post.timestamp.toDate()).toLocaleTimeString() : '...'}
+                                        </div>
+                                    </div>
+                                    ${post.isSpoiler ? `
+                                        <div class="p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-300 text-sm italic cursor-pointer group">
+                                            <p>🚨 **SPOILER ALERT** - Click to reveal.</p>
+                                            <p class="mt-1 hidden group-hover:block whitespace-pre-wrap">${post.content}</p>
+                                        </div>
+                                    ` : `
+                                        <p class="text-gray-300 whitespace-pre-wrap">${post.content}</p>
+                                    `}
+                                </div>
+                            `).join('') : `
+                                <p class="text-center py-8 text-gray-400">Be the first to comment on this series!</p>
+                            `}
+                        </div>
+                    </section>
+                </div>
+            `;
+        };
+
+        const renderDiscoverPage = () => {
+             const allAnime = dummyAnime.sort((a, b) => a.title.localeCompare(b.title));
+             
+             // In a real app, this would query various genres and filter data.
+             const genres = ['Action', 'Dark Fantasy', 'Comedy', 'Spy Fiction', 'Horror', 'Adventure'];
+
+             return `
+                 <h2 class="text-3xl font-extrabold text-gray-50 mb-6">Discover All Series</h2>
+                 
+                 <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">
+                     <!-- Filter Section -->
+                     <div class="lg:col-span-1 col-span-2 sm:col-span-3 lg:row-span-2 bg-nexus-card p-4 rounded-xl shadow-lg border border-gray-700 h-fit">
+                         <h3 class="text-xl font-semibold text-gray-50 mb-4 flex items-center">
+                             <i data-lucide="filter" class="w-5 h-5 mr-2 text-nexus-primary"></i> Filters
+                         </h3>
+                         <div class="space-y-3">
+                             <p class="text-gray-400 font-medium">Genre</p>
+                             ${genres.map(genre => `
+                                 <label class="flex items-center space-x-2 text-sm text-gray-300">
+                                     <input type="checkbox" class="rounded text-nexus-primary border-gray-600 bg-gray-700 focus:ring-nexus-primary">
+                                     <span>${genre}</span>
+                                 </label>
+                             `).join('')}
+                         </div>
+                     </div>
+
+                     <!-- Anime Grid -->
+                     ${allAnime.map(renderAnimeCard).join('')}
+                 </div>
+             `;
+        }
+
+        // --- INITIALIZATION ---
+
+        // Check for hash on load for basic routing
+        const route = window.location.hash.substring(1).split('/');
+        if (route[0]) {
+            appState.currentPage = route[0];
+            if (route.length > 1) {
+                appState.seriesDetail = dummyAnime.find(a => a.id === route[1]);
+            }
+        }
+        
+        initializeAndAuthenticate(); // Start the Firebase and Auth process
+        
+        // Expose global functions (necessary for inline onclick handlers)
+        window.updateWatchProgress = updateWatchProgress;
+        window.addToWatchlist = addToWatchlist;
+        window.postComment = postComment;
+        window.updateDisplayName = updateDisplayName;
+        window.toggleFavorite = toggleFavorite; // <-- NEW EXPOSED FUNCTION
+
+    </script>
+</body>
+</html>
